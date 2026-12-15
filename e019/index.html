@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="pt-PT">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ecrã BioBIP</title>
+<!--
+  ECRÃS BioBIP — página que cada ecrã abre (leitor).
+  Endereço a pôr em cada ecrã:  https://<onde estiver alojada>/index.html?porta=E006
+  Antes de publicar, cole abaixo, em URL_SCRIPT, o endereço da "Aplicação Web" do Google Apps Script.
+  Escrito em JavaScript antigo (ES5) de propósito: o browser dos ecrãs Tizen 4.0 é antigo.
+-->
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; cursor: none; }
+  .camada { position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            opacity: 0; transition: opacity .8s ease; }
+  .camada.visivel { opacity: 1; }
+  .camada img, .camada video { width: 100%; height: 100%; object-fit: contain; display: block; background: #000; }
+  #capa { position: absolute; top: 0; left: 0; width: 100%; height: 100%; display: none;
+          background: #0b3d2e; color: #fff; font-family: Arial, sans-serif;
+          text-align: center; }
+  #capa .meio { position: absolute; top: 50%; left: 0; width: 100%; transform: translateY(-50%); }
+  #capa .porta { font-size: 18vw; font-weight: bold; letter-spacing: .02em; }
+  #capa .nome { font-size: 5vw; opacity: .85; margin-top: 2vh; }
+  #capa .info { font-size: 2.2vw; opacity: .5; margin-top: 4vh; }
+  /* Ecrã na vertical: a página roda sozinha se o endereço tiver &rodar=90 ou &rodar=270 */
+  #palco { position: absolute; top: 0; left: 0; width: 100%; height: 100%; }
+  body.rodar90 #palco, body.rodar270 #palco { width: 100vh; height: 100vw; top: 50%; left: 50%; }
+  body.rodar90 #palco { transform: translate(-50%, -50%) rotate(90deg); }
+  body.rodar270 #palco { transform: translate(-50%, -50%) rotate(-90deg); }
+  body.rodar90 #capa .porta, body.rodar270 #capa .porta { font-size: 18vh; }
+  body.rodar90 #capa .nome, body.rodar270 #capa .nome { font-size: 5vh; }
+  body.rodar90 #capa .info, body.rodar270 #capa .info { font-size: 2.2vh; }
+</style>
+</head>
+<body>
+<div id="palco">
+<div id="a" class="camada"></div>
+<div id="b" class="camada"></div>
+<div id="capa"><div class="meio">
+  <div class="porta" id="capaPorta"></div>
+  <div class="nome">BioBIP</div>
+  <div class="info" id="capaInfo"></div>
+</div></div>
+</div>
+
+<script>window.PORTA_FIXA = 'E019';</script>
+<script>
+(function () {
+  // >>>>> COLE AQUI o endereço da Aplicação Web do Apps Script (termina em /exec) <<<<<
+  var URL_SCRIPT = 'https://script.google.com/macros/s/AKfycbzJbu8zuhkYos7FzUwzLzxtRCWH7peaBsQVNmzzrIr29Q4-l22ZPTNhPImC0_jsDie2/exec';
+
+  var INTERVALO_ATUALIZAR = 3 * 60 * 1000;  // pergunta por conteúdo novo de 3 em 3 minutos
+  var MAX_VIDEO = 10 * 60 * 1000;           // segurança: um vídeo nunca prende o ecrã mais de 10 min
+
+  var porta = (window.PORTA_FIXA || lerParametro('porta') || '').toUpperCase();
+
+  // Rotação: &rodar=90/270 no endereço, ou carregar em OK no comando para alternar (fica guardado).
+  var ROTACOES = ['0', '90', '270'];
+  var rodar = lerParametro('rodar');
+  if (rodar === null) { try { rodar = localStorage.getItem('ecra_rodar'); } catch (e) {} }
+  function aplicarRotacao() {
+    document.body.className = (rodar === '90' || rodar === '270') ? 'rodar' + rodar : '';
+  }
+  aplicarRotacao();
+  document.addEventListener('keydown', function (ev) {
+    if (ev.keyCode === 13) {   // tecla OK / Enter
+      var i = ROTACOES.indexOf(rodar || '0');
+      rodar = ROTACOES[(i + 1) % ROTACOES.length];
+      try { localStorage.setItem('ecra_rodar', rodar); } catch (e) {}
+      aplicarRotacao();
+    }
+  });
+  var itens = [];
+  var versao = null;
+  var indice = -1;
+  var temporizador = null;
+  var camadas = [document.getElementById('a'), document.getElementById('b')];
+  var ativa = 0;
+
+  function lerParametro(nome) {
+    var m = new RegExp('[?&]' + nome + '=([^&#]*)').exec(window.location.search);
+    return m ? decodeURIComponent(m[1]) : null;
+  }
+
+  function mostrarCapa(info) {
+    document.getElementById('capaPorta').textContent = porta || '?';
+    document.getElementById('capaInfo').textContent = info || '';
+    document.getElementById('capa').style.display = 'block';
+  }
+  function esconderCapa() { document.getElementById('capa').style.display = 'none'; }
+
+  // Pedido JSONP (funciona em browsers antigos e sem problemas de CORS)
+  function pedir(callbackOk, callbackErro) {
+    var nomeCb = 'cb' + new Date().getTime();
+    var script = document.createElement('script');
+    var terminado = false;
+    var limite = setTimeout(function () { fim(); callbackErro('tempo esgotado'); }, 30000);
+    function fim() {
+      terminado = true;
+      clearTimeout(limite);
+      try { delete window[nomeCb]; } catch (e) { window[nomeCb] = undefined; }
+      if (script.parentNode) script.parentNode.removeChild(script);
+    }
+    window[nomeCb] = function (dados) { if (terminado) return; fim(); callbackOk(dados); };
+    script.onerror = function () { if (terminado) return; fim(); callbackErro('sem ligação'); };
+    script.src = URL_SCRIPT + '?porta=' + encodeURIComponent(porta) + '&callback=' + nomeCb + '&t=' + new Date().getTime();
+    document.body.appendChild(script);
+  }
+
+  function atualizar() {
+    pedir(function (dados) {
+      if (dados.erro) { mostrarCapa(dados.erro); return; }
+      try { localStorage.setItem('ecra_' + porta, JSON.stringify(dados)); } catch (e) {}
+      aplicar(dados);
+    }, function () {
+      // Sem internet: continua com o que já tem; se não tiver nada, usa a última cópia guardada.
+      if (!itens.length) {
+        var guardado = null;
+        try { guardado = JSON.parse(localStorage.getItem('ecra_' + porta)); } catch (e) {}
+        if (guardado) aplicar(guardado); else mostrarCapa('A aguardar ligação…');
+      }
+    });
+  }
+
+  function aplicar(dados) {
+    if (dados.versao === versao) return;   // nada mudou
+    versao = dados.versao;
+    itens = dados.itens || [];
+    indice = -1;
+    if (!itens.length) { pararTudo(); mostrarCapa(''); return; }
+    esconderCapa();
+    seguinte();
+  }
+
+  function pararTudo() {
+    clearTimeout(temporizador);
+    for (var i = 0; i < camadas.length; i++) {
+      var v = camadas[i].getElementsByTagName('video')[0];
+      if (v) { try { v.pause(); } catch (e) {} }
+      camadas[i].className = 'camada';
+      camadas[i].innerHTML = '';
+    }
+  }
+
+  function seguinte() {
+    clearTimeout(temporizador);
+    if (!itens.length) return;
+    indice = (indice + 1) % itens.length;
+    var item = itens[indice];
+    var proxima = 1 - ativa;
+    var destino = camadas[proxima];
+    var anterior = camadas[ativa];
+    var mostrado = false;
+
+    function mostrar() {
+      if (mostrado) return;
+      mostrado = true;
+      destino.className = 'camada visivel';
+      anterior.className = 'camada';
+      ativa = proxima;
+      // limpa a camada antiga depois da transição (liberta memória e pára vídeos)
+      setTimeout(function () {
+        if (anterior !== camadas[ativa]) {
+          var v = anterior.getElementsByTagName('video')[0];
+          if (v) { try { v.pause(); v.removeAttribute('src'); v.load(); } catch (e) {} }
+          anterior.innerHTML = '';
+        }
+      }, 1000);
+    }
+
+    destino.innerHTML = '';
+    if (item.tipo === 'video') {
+      var video = document.createElement('video');
+      video.muted = true;
+      video.autoplay = true;
+      video.setAttribute('playsinline', '');
+      video.preload = 'auto';
+      video.oncanplay = function () { mostrar(); };
+      video.onended = function () { if (itens.length === 1) { video.currentTime = 0; video.play(); } else seguinte(); };
+      video.onerror = function () { temporizador = setTimeout(seguinte, 2000); };
+      video.src = item.url;
+      destino.appendChild(video);
+      temporizador = setTimeout(seguinte, MAX_VIDEO);
+    } else {
+      var img = new Image();
+      img.onload = function () {
+        mostrar();
+        if (itens.length > 1) temporizador = setTimeout(seguinte, (item.duracao || 10) * 1000);
+      };
+      img.onerror = function () { temporizador = setTimeout(seguinte, 2000); };
+      img.src = item.url;
+      destino.appendChild(img);
+    }
+  }
+
+  if (!porta) { mostrarCapa('Falta ?porta=E0xx no endereço'); return; }
+  if (URL_SCRIPT.indexOf('http') !== 0) { mostrarCapa('Falta configurar URL_SCRIPT'); return; }
+  mostrarCapa('A carregar…');
+  atualizar();
+  setInterval(atualizar, INTERVALO_ATUALIZAR);
+})();
+</script>
+</body>
+</html>
